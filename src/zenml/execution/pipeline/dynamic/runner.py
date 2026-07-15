@@ -136,6 +136,7 @@ from zenml.orchestrators.publish_utils import (
     publish_failed_pipeline_run,
     publish_failed_step_run,
     publish_pipeline_run_status_update,
+    publish_step_run_status_update,
     publish_stopped_step_run,
 )
 from zenml.pipelines.dynamic.pipeline_definition import DynamicPipeline
@@ -527,6 +528,23 @@ class DynamicPipelineRunner:
                     ExecutionStatus.PROVISIONING,
                     ExecutionStatus.RUNNING,
                 ]:
+                    if (
+                        infra_status == ExecutionStatus.RUNNING
+                        and step_run.status == ExecutionStatus.PROVISIONING
+                    ):
+                        latest_step_run = Client().get_run_step(
+                            step_run.id, hydrate=False
+                        )
+                        if (
+                            latest_step_run.status
+                            == ExecutionStatus.PROVISIONING
+                        ):
+                            step_run = publish_step_run_status_update(
+                                step_run_id=step_run.id,
+                                status=ExecutionStatus.RUNNING,
+                            )
+                            self._steps_to_monitor[invocation_id] = step_run
+
                     # Step still running on the infra side, no need to
                     # do anything here.
                     continue
@@ -561,7 +579,11 @@ class DynamicPipelineRunner:
                 elif (
                     infra_status
                     in [ExecutionStatus.FAILED, ExecutionStatus.STOPPED]
-                    and db_status == ExecutionStatus.RUNNING
+                    and db_status
+                    in {
+                        ExecutionStatus.PROVISIONING,
+                        ExecutionStatus.RUNNING,
+                    }
                 ):
                     # Step failed/stopped on the infra side, but the
                     # code failed before it could report the status back to us.
@@ -1150,7 +1172,10 @@ class DynamicPipelineRunner:
 
             remaining_retries = get_remaining_retries(step_run=step_run)
 
-            if step_run.status == ExecutionStatus.RUNNING:
+            if step_run.status in {
+                ExecutionStatus.PROVISIONING,
+                ExecutionStatus.RUNNING,
+            }:
                 logger.info(
                     "Restarting the monitoring of existing step `%s` "
                     "(ID: %s). Remaining retries: %d",

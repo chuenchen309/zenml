@@ -131,6 +131,7 @@ class PodPhase(enum.Enum):
 class JobStatus(enum.Enum):
     """Status of a Kubernetes job."""
 
+    PROVISIONING = "Provisioning"
     RUNNING = "Running"
     SUCCEEDED = "Succeeded"
     FAILED = "Failed"
@@ -1127,8 +1128,13 @@ def check_job_status(
         batch_api.read_namespaced_job, api_request_timeout=api_request_timeout
     )(name=job_name, namespace=namespace)
 
-    if job.status.conditions:
+    if job.spec and job.spec.suspend:
+        return JobStatus.PROVISIONING, None
+
+    if job.status and job.status.conditions:
         for condition in job.status.conditions:
+            if condition.type == "Suspended" and condition.status == "True":
+                return JobStatus.PROVISIONING, None
             if condition.type == "Complete" and condition.status == "True":
                 return JobStatus.SUCCEEDED, None
             if condition.type == "Failed" and condition.status == "True":
@@ -1187,7 +1193,27 @@ def check_job_status(
                 )
                 return JobStatus.FAILED, error_message
 
-    return JobStatus.RUNNING, None
+    try:
+        pod_list: k8s_client.V1PodList = retry_on_api_exception(
+            core_api.list_namespaced_pod,
+            api_request_timeout=api_request_timeout,
+        )(
+            namespace=namespace,
+            label_selector=f"job-name={job_name}",
+        )
+    except Exception:
+        # Keep the previous best-effort behavior if pod inspection fails. The
+        # Job controller may still be running the workload, and callers will
+        # poll again on the next monitoring interval.
+        return JobStatus.RUNNING, None
+
+    if any(
+        pod.status and pod.status.phase == PodPhase.RUNNING.value
+        for pod in pod_list.items
+    ):
+        return JobStatus.RUNNING, None
+
+    return JobStatus.PROVISIONING, None
 
 
 def create_config_map(
