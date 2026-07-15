@@ -5,7 +5,7 @@
 # You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 """SQL schema for webhook integrations."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import TEXT, Column, UniqueConstraint
@@ -27,6 +27,9 @@ from zenml.zen_stores.schemas.project_schemas import ProjectSchema
 from zenml.zen_stores.schemas.schema_utils import build_foreign_key_field
 from zenml.zen_stores.schemas.secret_schemas import SecretSchema
 from zenml.zen_stores.schemas.user_schemas import UserSchema
+
+if TYPE_CHECKING:
+    from zenml.zen_stores.schemas.trigger_schemas import TriggerSchema
 
 
 class WebhookIntegrationSchema(NamedSchema, table=True):
@@ -61,6 +64,9 @@ class WebhookIntegrationSchema(NamedSchema, table=True):
         nullable=True,
     )
     user: UserSchema | None = Relationship()
+    triggers: list["TriggerSchema"] = Relationship(
+        back_populates="webhook_integration"
+    )
     secret_id: UUID = build_foreign_key_field(
         source=__tablename__,
         target=SecretSchema.__tablename__,
