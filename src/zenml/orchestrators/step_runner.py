@@ -31,7 +31,10 @@ from typing import (
 from zenml.artifacts.unmaterialized_artifact import UnmaterializedArtifact
 from zenml.artifacts.utils import _store_artifact_data_and_prepare_request
 from zenml.client import Client
-from zenml.config.step_configurations import StepConfiguration
+from zenml.config.step_configurations import (
+    ClientCallInputSource,
+    StepConfiguration,
+)
 from zenml.config.step_run_info import StepRunInfo
 from zenml.enums import ArtifactSaveType, ExecutionStatus, HookType
 from zenml.exceptions import StepInterfaceError
@@ -41,6 +44,7 @@ from zenml.materializers.base_materializer import BaseMaterializer
 from zenml.materializers.in_memory_materializer import InMemoryMaterializer
 from zenml.models.v2.core.step_run import (
     StepRunInputResponse,
+    StepRunInputValue,
     StepRunUpdate,
 )
 from zenml.orchestrators.publish_utils import (
@@ -191,6 +195,7 @@ class StepRunner:
                 function_params = self._parse_inputs(
                     signature=resolved_signature,
                     input_artifacts=input_artifacts,
+                    input_values=step_run.input_values,
                 )
 
                 # Get all step environment variables. For most orchestrators, the
@@ -483,12 +488,14 @@ class StepRunner:
         self,
         signature: inspect.Signature,
         input_artifacts: Dict[str, List["StepRunInputResponse"]],
+        input_values: Dict[str, "StepRunInputValue"],
     ) -> Dict[str, Any]:
         """Parses the inputs for a step entrypoint function.
 
         Args:
             signature: The resolved signature of the step entrypoint function.
             input_artifacts: The input artifact versions of the step.
+            input_values: The resolved non-artifact input values of the step.
 
         Raises:
             RuntimeError: If a function argument value is missing.
@@ -563,8 +570,16 @@ class StepRunner:
                         self._load_input_artifact(artifact, item_arg_type)
                         for artifact in artifact_list
                     )
-            elif arg in self.configuration.parameters:
-                function_params[arg] = self.configuration.parameters[arg]
+            elif arg in input_values:
+                function_params[arg] = input_values[arg].value
+            elif isinstance(
+                source := self.configuration.inputs.get(arg),
+                ClientCallInputSource,
+            ):
+                # The resolved value was not JSON serializable and therefore
+                # not stored on the step run, so we evaluate the lazy loader
+                # in this process instead.
+                function_params[arg] = source.lazy_loader.evaluate()
             else:
                 raise RuntimeError(
                     f"Unable to find value for step function argument `{arg}`."

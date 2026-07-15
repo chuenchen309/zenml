@@ -26,7 +26,7 @@ from zenml.config.deployment_settings import (
     DEFAULT_DEPLOYMENT_APP_SUBMIT_URL_PATH,
     DeploymentSettings,
 )
-from zenml.config.step_configurations import Step
+from zenml.config.step_configurations import LiteralInputSource, Step
 from zenml.deployers.exceptions import (
     DeploymentHTTPError,
     DeploymentNotFoundError,
@@ -335,19 +335,20 @@ def deployment_snapshot_request_from_source_snapshot(
 
     steps = {}
     for invocation_id, step in source_snapshot.step_configurations.items():
-        updated_step_parameters = step.config.parameters.copy()
+        updated_inputs = dict(step.step_config_overrides.inputs)
 
-        for param_name in step.config.parameters:
-            if param_name in deployment_parameters:
-                updated_step_parameters[param_name] = deployment_parameters[
-                    param_name
-                ]
+        for input_name in step.config.literal_input_values:
+            if input_name in deployment_parameters:
+                updated_inputs[input_name] = LiteralInputSource(
+                    value=deployment_parameters[input_name]
+                )
 
         # Deployment-specific step overrides
         step_update = {
             "enable_cache": False,  # Disable caching for all steps
             "step_operator": None,  # Remove step operators for deployments
-            "parameters": updated_step_parameters,
+            "parameters": {},
+            "inputs": updated_inputs,
             "runtime": StepRuntime.INLINE,
         }
 

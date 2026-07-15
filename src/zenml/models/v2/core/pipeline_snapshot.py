@@ -20,6 +20,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Set,
     Type,
     TypeVar,
     Union,
@@ -28,10 +29,15 @@ from uuid import UUID
 
 from pydantic import Field, field_validator
 
+from zenml.config.execution_overrides import ExecutionOverrides
 from zenml.config.pipeline_configurations import PipelineConfiguration
 from zenml.config.pipeline_run_configuration import PipelineRunConfiguration
 from zenml.config.pipeline_spec import PipelineSpec
-from zenml.config.step_configurations import Step
+from zenml.config.step_configurations import (
+    InputSourceOverride,
+    Step,
+    get_artifact_version_input_sources,
+)
 from zenml.constants import STR_FIELD_MAX_LENGTH, TEXT_FIELD_MAX_LENGTH
 from zenml.enums import ExecutionStatus, StackComponentType
 from zenml.models.v2.base.base import BaseUpdate, BaseZenModel
@@ -111,6 +117,10 @@ class PipelineSnapshotBase(BaseZenModel):
     is_dynamic: bool = Field(
         default=False,
         title="Whether this is a snapshot of a dynamic pipeline.",
+    )
+    execution_overrides: Optional[ExecutionOverrides] = Field(
+        default=None,
+        title="Execution overrides for runs of the snapshot.",
     )
 
 
@@ -308,6 +318,10 @@ class PipelineSnapshotResponseMetadata(ProjectScopedResponseMetadata):
     )
     config_schema: Optional[Dict[str, Any]] = Field(
         default=None, title="Run configuration schema."
+    )
+    execution_overrides: Optional[ExecutionOverrides] = Field(
+        default=None,
+        title="Execution overrides for runs of the snapshot.",
     )
 
 
@@ -545,6 +559,81 @@ class PipelineSnapshotResponse(
             the value of the property.
         """
         return self.get_metadata().config_template
+
+    @property
+    def execution_overrides(self) -> Optional[ExecutionOverrides]:
+        """The `execution_overrides` property.
+
+        Returns:
+            the value of the property.
+        """
+        return self.get_metadata().execution_overrides
+
+    @property
+    def steps_to_skip(self) -> Set[str]:
+        """Invocation IDs of steps to skip for runs of the snapshot.
+
+        Returns:
+            The invocation IDs of steps to skip.
+        """
+        # Legacy snapshots store the steps to skip in the pipeline
+        # configuration.
+        steps = set(self.pipeline_configuration.steps_to_skip)
+        if self.execution_overrides:
+            steps.update(self.execution_overrides.steps_to_skip)
+        return steps
+
+    @property
+    def skip_successful_steps(self) -> bool:
+        """Whether to skip successful steps of the original run.
+
+        Returns:
+            Whether to skip successful steps of the original run.
+        """
+        if (
+            self.execution_overrides
+            and self.execution_overrides.skip_successful_steps
+        ):
+            return True
+
+        # Legacy snapshots store the flag in the pipeline configuration.
+        return self.pipeline_configuration.skip_successful_steps
+
+    def get_input_overrides(
+        self,
+        invocation_id: str,
+        step_name: str,
+        include_step_defaults: bool = True,
+    ) -> Dict[str, InputSourceOverride]:
+        """Input source overrides for an invocation.
+
+        Args:
+            invocation_id: The invocation ID of the step.
+            step_name: The name of the step.
+            include_step_defaults: Whether to include the step-wide default
+                overrides.
+
+        Returns:
+            The input source overrides for the invocation.
+        """
+        # Legacy snapshots store artifact version overrides in the pipeline
+        # configuration.
+        overrides = get_artifact_version_input_sources(
+            self.pipeline_configuration.get_invocation_input_overrides(
+                invocation_id=invocation_id,
+                step_name=step_name,
+                include_step_defaults=include_step_defaults,
+            )
+        )
+        if self.execution_overrides:
+            overrides.update(
+                self.execution_overrides.get_input_overrides(
+                    invocation_id=invocation_id,
+                    step_name=step_name,
+                    include_step_defaults=include_step_defaults,
+                )
+            )
+        return overrides
 
     @property
     def pipeline(self) -> PipelineResponse:

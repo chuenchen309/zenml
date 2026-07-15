@@ -37,6 +37,7 @@ from typing import (
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
 from zenml.client_lazy_loader import ClientLazyLoader
 from zenml.config.cache_policy import CachePolicyOrString
@@ -110,6 +111,40 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 T = TypeVar("T", bound="BaseStep")
+
+
+class _InputSchemaGenerator(GenerateJsonSchema):
+    """JSON schema generator that tolerates unrepresentable annotations."""
+
+    def handle_invalid_for_json_schema(
+        self, schema: Any, error_info: str
+    ) -> JsonSchemaValue:
+        """Generate a placeholder schema for an unrepresentable annotation.
+
+        Args:
+            schema: The core schema that can not be represented.
+            error_info: Details about the schema generation failure.
+
+        Returns:
+            The placeholder schema.
+        """
+        if cls := schema.get("cls"):
+            try:
+                annotation_type = source_utils.resolve(cls).import_path
+            except Exception:
+                annotation_type = str(cls)
+
+            return {"x-zenml-type": annotation_type}
+
+        return {}
+
+    def emit_warning(self, kind: Any, detail: str) -> None:
+        """Suppress schema generation warnings.
+
+        Args:
+            kind: The warning kind.
+            detail: The warning details.
+        """
 
 
 class BaseStep:
@@ -1547,6 +1582,10 @@ To avoid this consider setting step parameters only in one place (config or code
             The finalized step configuration.
         """
         from zenml.config.step_configurations import (
+            ArtifactVersionInputSource,
+            ClientCallInputSource,
+            LiteralInputSource,
+            ModelDataInputSource,
             PartialArtifactConfiguration,
             StepConfiguration,
             StepConfigurationUpdate,
@@ -1638,17 +1677,31 @@ To avoid this consider setting step parameters only in one place (config or code
         config = StepConfigurationUpdate(**values)
         self._apply_configuration(config)
 
+        inputs: Dict[str, Any] = {}
+        for key, external_artifact in external_artifacts.items():
+            if external_artifact.id is None:
+                raise StepInterfaceError(
+                    f"Missing artifact version ID for external artifact "
+                    f"input `{key}` of step `{self.name}`."
+                )
+
+            inputs[key] = ArtifactVersionInputSource(id=external_artifact.id)
+        for key, model_lazy_loader in model_artifacts_or_metadata.items():
+            inputs[key] = ModelDataInputSource(lazy_loader=model_lazy_loader)
+        for key, client_lazy_loader in client_lazy_loaders.items():
+            inputs[key] = ClientCallInputSource(lazy_loader=client_lazy_loader)
+        for key, value in parameters.items():
+            inputs[key] = LiteralInputSource(value=value)
+
         self._configuration = self._configuration.model_copy(
             update={
                 "caching_parameters": self.caching_parameters,
-                "external_input_artifacts": external_artifacts,
-                "model_artifacts_or_metadata": model_artifacts_or_metadata,
-                "client_lazy_loaders": client_lazy_loaders,
+                "inputs": inputs,
             }
         )
 
         return StepConfiguration.model_validate(
-            self._configuration.model_dump()
+            {**self._configuration.model_dump(), "parameters": {}}
         )
 
     def _finalize_parameters(self) -> Dict[str, Any]:
@@ -1702,6 +1755,38 @@ To avoid this consider setting step parameters only in one place (config or code
         except Exception as e:
             logger.debug(
                 "Failed to generate the parameter schema for step `%s`: %s.",
+                self.name,
+                e,
+            )
+            return None
+
+    def _compute_input_schema(self) -> Optional[Dict[str, Any]]:
+        """Computes a JSON schema for the step entrypoint inputs.
+
+        Inputs with annotations that can not be represented as a JSON schema
+        are included as properties with an `x-zenml-type` keyword referencing
+        the annotation type.
+
+        Returns:
+            The JSON schema for the step entrypoint inputs.
+        """
+        inputs = self.entrypoint_definition.inputs
+        if not inputs:
+            return {}
+
+        try:
+            input_model = pydantic_utils.create_parameter_model(
+                model_name=f"{self.name.title().replace('_', '')}Inputs",
+                parameters=inputs,
+                default_values=self.configuration.parameters,
+                config=ConfigDict(arbitrary_types_allowed=True),
+            )
+            return input_model.model_json_schema(
+                schema_generator=_InputSchemaGenerator
+            )
+        except Exception as e:
+            logger.debug(
+                "Failed to generate the input schema for step `%s`: %s.",
                 self.name,
                 e,
             )
